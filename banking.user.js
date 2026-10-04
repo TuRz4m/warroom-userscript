@@ -3,7 +3,7 @@
 // @description  Ask the faction bankers for a vault withdrawal from inside Torn.
 // @author       TuRzAm
 // @namespace    https://torn.zzcraft.net/
-// @version      1.1.0
+// @version      1.1.1
 // @match        https://www.torn.com/factions.php*
 // @grant        GM_xmlhttpRequest
 // @grant        GM.xmlHttpRequest
@@ -12,6 +12,7 @@
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @connect      api.torn.zzcraft.net
+// @require      https://raw.githubusercontent.com/Tampermonkey/utils/refs/heads/main/requires/gh_2215_make_GM_xhr_more_parallel_again.js
 // @updateURL    https://github.com/TuRz4m/warroom-userscript/raw/refs/heads/main/banking.user.js
 // @downloadURL  https://github.com/TuRz4m/warroom-userscript/raw/refs/heads/main/banking.user.js
 // ==/UserScript==
@@ -23,7 +24,7 @@
    * PLATFORM DETECTION
    **********************/
   const IS_TORN_PDA = typeof window.flutter_inappwebview !== 'undefined'
-  const USER_AGENT = 'rr-bank-userscript/1.1.0'
+  const USER_AGENT = 'rr-bank-userscript/1.1.1'
   const API_KEY_STORAGE_KEY = 'bk_api_key'
 
   /**
