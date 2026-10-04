@@ -3,7 +3,7 @@
 // @description  Connect to the WarRoom service to receive attack notifications directly within Torn. Enhanced Ranked War stats display.
 // @author       TuRzAm
 // @namespace    https://torn.zzcraft.net/
-// @version      1.5.0
+// @version      1.5.1
 // @match        https://www.torn.com/page.php?sid=attack*
 // @match        https://www.torn.com/factions.php*
 // @grant        GM_xmlhttpRequest
@@ -25,7 +25,7 @@
    * PLATFORM DETECTION
    **********************/
   const IS_TORN_PDA = typeof window.flutter_inappwebview !== 'undefined'
-  const USER_AGENT = 'warroom-userscript/1.5.0'
+  const USER_AGENT = 'warroom-userscript/1.5.1'
 
   /**********************
    * REQUEST TIMEOUTS
@@ -1770,6 +1770,16 @@
     .enemy-faction .members-list div.status.wr-status-override.abroad::after,
     .enemy-faction .members-list div.status.wr-status-override.traveling::after {
       color: var(--user-status-blue-color, #5c9fd6);
+    }
+
+    /* Hospital attack link. Torn's greyed span is hidden rather than removed -
+       React owns it - and our own link sits beside it. */
+    .enemy-faction .members-list div.attack .wr-hosp-hidden {
+      display: none !important;
+    }
+
+    .enemy-faction .members-list div.attack a.wr-hosp-attack {
+      color: var(--user-status-red-color, #e74c3c) !important;
     }
 
     /* Anchors for button positioning */
@@ -3656,6 +3666,64 @@
     }
   }
 
+  function clearHospitalAttackLink(attackDiv) {
+    for (const link of attackDiv.querySelectorAll('a.wr-hosp-attack')) link.remove()
+    for (const span of attackDiv.querySelectorAll('.wr-hosp-hidden')) {
+      span.classList.remove('wr-hosp-hidden')
+    }
+  }
+
+  function clearAllHospitalAttackLinks() {
+    for (const attackDiv of document.querySelectorAll('.enemy-faction .members-list div.attack')) {
+      clearHospitalAttackLink(attackDiv)
+    }
+  }
+
+  /**
+   * Torn swaps the Attack link for a dead grey span whenever a target is not
+   * Okay. For somebody in hospital the link is still worth having - the attack
+   * page can be opened early and the hit landed the moment they are out.
+   *
+   * The id comes from the profile link in the member cell, because the grey
+   * span carries none. Keyed on the page's own status text, like
+   * paintEnemyStatuses, so it needs no API data and follows a med-out at once.
+   * Torn's span is hidden rather than replaced: React owns it, and removing a
+   * node React expects to find breaks its next re-render.
+   */
+  function paintHospitalAttackLinks() {
+    const section = document.querySelector('.enemy-faction')
+    if (!section) return
+
+    for (const row of section.querySelectorAll('li.enemy')) {
+      const statusDiv = row.querySelector('div.status')
+      const attackDiv = row.querySelector('div.attack')
+      if (!statusDiv || !attackDiv) continue
+
+      const greySpan = attackDiv.querySelector('span.t-gray-9')
+      const tornLink = attackDiv.querySelector('a:not(.wr-hosp-attack)')
+      const id = enemyRowUserId(row)
+      const inHospital = statusDiv.textContent.trim().toLowerCase() === 'hospital'
+
+      // Once Torn renders its own link again (or the state is anything but
+      // hospital), ours must go, or the row would carry two.
+      if (!inHospital || !greySpan || tornLink || !id) {
+        clearHospitalAttackLink(attackDiv)
+        continue
+      }
+
+      const href = `/page.php?sid=attack&user2ID=${encodeURIComponent(id)}`
+      let link = attackDiv.querySelector('a.wr-hosp-attack')
+      if (!link) {
+        link = document.createElement('a')
+        link.className = 't-blue h c-pointer wr-hosp-attack'
+        link.textContent = 'Attack'
+        attackDiv.appendChild(link)
+      }
+      if (link.getAttribute('href') !== href) link.setAttribute('href', href)
+      greySpan.classList.add('wr-hosp-hidden')
+    }
+  }
+
   /**
    * Where a row belongs when the list is ordered by how soon it can be hit:
    * Okay, hospital (soonest out first), jail, inbound, abroad, outbound.
@@ -3796,6 +3864,7 @@
     // against React without a MutationObserver of its own: if a re-render drops
     // our class, the next tick puts it back.
     paintEnemyStatuses()
+    paintHospitalAttackLinks()
     sortEnemyRows()
   }
 
@@ -3825,6 +3894,7 @@
     }
 
     clearAllEnemyStatusOverrides()
+    clearAllHospitalAttackLinks()
     enemyStatusById = new Map()
   }
 
@@ -4341,7 +4411,7 @@
 
   await initWarRoom(platform)
   console.log(
-            '%c TuRzAm WarRoom Connector v1.5.0 %c Loaded successfully! ',
+            '%c TuRzAm WarRoom Connector v1.5.1 %c Loaded successfully! ',
             'background: linear-gradient(135deg, #9b59b6 0%, #8e44ad 100%); color: white; font-weight: bold; padding: 4px 8px; border-radius: 4px 0 0 4px;',
             'background: #2ecc71; color: white; font-weight: bold; padding: 4px 8px; border-radius: 0 4px 4px 0;'
           )
