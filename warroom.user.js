@@ -3,7 +3,7 @@
 // @description  Connect to the WarRoom service to receive attack notifications directly within Torn. Enhanced Ranked War stats display.
 // @author       TuRzAm
 // @namespace    https://torn.zzcraft.net/
-// @version      1.5.1
+// @version      1.5.2
 // @match        https://www.torn.com/page.php?sid=attack*
 // @match        https://www.torn.com/factions.php*
 // @grant        GM_xmlhttpRequest
@@ -25,7 +25,7 @@
    * PLATFORM DETECTION
    **********************/
   const IS_TORN_PDA = typeof window.flutter_inappwebview !== 'undefined'
-  const USER_AGENT = 'warroom-userscript/1.5.1'
+  const USER_AGENT = 'warroom-userscript/1.5.2'
 
   /**********************
    * REQUEST TIMEOUTS
@@ -568,45 +568,62 @@
       return `${this.hubUrl}?id=${id}&_=${Date.now()}.${++this.requestSeq}`
     }
 
-    async start() {
-      try {
-        // NEGOTIATE
-        const negotiateRes = await platform.fetch(
-          'POST',
-          `${this.hubUrl}/negotiate?negotiateVersion=1`,
-          {
-            'Content-Type': 'text/plain;charset=UTF-8',
-            Authorization: `Bearer ${this.accessToken}`,
-          }
-        )
+    /**
+     * Negotiate, start the long-polling transport, and complete the handshake.
+     *
+     * The first GET is what tells the server this connection uses long
+     * polling, and it answers at once. ASP.NET Core 11 refuses a POST or a
+     * DELETE (400, empty body) on a connection whose transport has not started.
+     * Older versions let the handshake POST go first, so this script skipped
+     * the GET and stopped connecting when the API moved to .NET 11. The stock
+     * SignalR client has always sent this GET first.
+     */
+    async openTransport() {
+      // NEGOTIATE
+      const negotiateRes = await platform.fetch(
+        'POST',
+        `${this.hubUrl}/negotiate?negotiateVersion=1`,
+        {
+          'Content-Type': 'text/plain;charset=UTF-8',
+          Authorization: `Bearer ${this.accessToken}`,
+        }
+      )
 
-        const negotiateData = JSON.parse(negotiateRes.responseText)
-        this.connectionId = negotiateData.connectionId
-        this.connectionToken = negotiateData.connectionToken || this.connectionId
+      const negotiateData = JSON.parse(negotiateRes.responseText)
+      this.connectionId = negotiateData.connectionId
+      this.connectionToken = negotiateData.connectionToken || this.connectionId
 
-        // HANDSHAKE
-        const handshakePayload = JSON.stringify({ protocol: 'json', version: 1 }) + '\x1e'
-        await platform.fetch(
-          'POST',
-          this.transportUrl(),
-          {
-            'Content-Type': 'text/plain;charset=UTF-8',
-            Authorization: `Bearer ${this.accessToken}`,
-          },
-          handshakePayload
-        )
+      // START THE TRANSPORT (returns immediately with an empty body)
+      await this.poll()
 
-        // Check handshake response
-        const handshakeResponse = await this.poll()
-        if (handshakeResponse) {
-          const messages = handshakeResponse.split('\x1e').filter((m) => m)
-          for (const msgStr of messages) {
-            const msg = JSON.parse(msgStr)
-            if (msg.error) {
-              throw new Error('Handshake failed: ' + msg.error)
-            }
+      // HANDSHAKE
+      const handshakePayload = JSON.stringify({ protocol: 'json', version: 1 }) + '\x1e'
+      await platform.fetch(
+        'POST',
+        this.transportUrl(),
+        {
+          'Content-Type': 'text/plain;charset=UTF-8',
+          Authorization: `Bearer ${this.accessToken}`,
+        },
+        handshakePayload
+      )
+
+      // Check handshake response
+      const handshakeResponse = await this.poll()
+      if (handshakeResponse) {
+        const messages = handshakeResponse.split('\x1e').filter((m) => m)
+        for (const msgStr of messages) {
+          const msg = JSON.parse(msgStr)
+          if (msg.error) {
+            throw new Error('Handshake failed: ' + msg.error)
           }
         }
+      }
+    }
+
+    async start() {
+      try {
+        await this.openTransport()
 
         this.running = true
         this.stopped = false
@@ -636,43 +653,7 @@
       this.connectionToken = null
       this.rejectPendingCalls('Connection reset')
 
-      // NEGOTIATE
-      const negotiateRes = await platform.fetch(
-        'POST',
-        `${this.hubUrl}/negotiate?negotiateVersion=1`,
-        {
-          'Content-Type': 'text/plain;charset=UTF-8',
-          Authorization: `Bearer ${this.accessToken}`,
-        }
-      )
-
-      const negotiateData = JSON.parse(negotiateRes.responseText)
-      this.connectionId = negotiateData.connectionId
-      this.connectionToken = negotiateData.connectionToken || this.connectionId
-
-      // HANDSHAKE
-      const handshakePayload = JSON.stringify({ protocol: 'json', version: 1 }) + '\x1e'
-      await platform.fetch(
-        'POST',
-        this.transportUrl(),
-        {
-          'Content-Type': 'text/plain;charset=UTF-8',
-          Authorization: `Bearer ${this.accessToken}`,
-        },
-        handshakePayload
-      )
-
-      // Check handshake response
-      const handshakeResponse = await this.poll()
-      if (handshakeResponse) {
-        const messages = handshakeResponse.split('\x1e').filter((m) => m)
-        for (const msgStr of messages) {
-          const msg = JSON.parse(msgStr)
-          if (msg.error) {
-            throw new Error('Handshake failed: ' + msg.error)
-          }
-        }
-      }
+      await this.openTransport()
 
       this.running = true
       return true
@@ -4411,7 +4392,7 @@
 
   await initWarRoom(platform)
   console.log(
-            '%c TuRzAm WarRoom Connector v1.5.1 %c Loaded successfully! ',
+            '%c TuRzAm WarRoom Connector v1.5.2 %c Loaded successfully! ',
             'background: linear-gradient(135deg, #9b59b6 0%, #8e44ad 100%); color: white; font-weight: bold; padding: 4px 8px; border-radius: 4px 0 0 4px;',
             'background: #2ecc71; color: white; font-weight: bold; padding: 4px 8px; border-radius: 0 4px 4px 0;'
           )
