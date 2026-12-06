@@ -3,7 +3,7 @@
 // @description  Ask the faction bankers for a vault withdrawal from inside Torn.
 // @author       TuRzAm
 // @namespace    https://torn.zzcraft.net/
-// @version      1.1.1
+// @version      1.1.2
 // @match        https://www.torn.com/factions.php*
 // @grant        GM_xmlhttpRequest
 // @grant        GM.xmlHttpRequest
@@ -17,14 +17,14 @@
 // @downloadURL  https://github.com/TuRz4m/warroom-userscript/raw/refs/heads/main/banking.user.js
 // ==/UserScript==
 
-;(async function () {
+;(function () {
   'use strict'
 
   /**********************
    * PLATFORM DETECTION
    **********************/
   const IS_TORN_PDA = typeof window.flutter_inappwebview !== 'undefined'
-  const USER_AGENT = 'rr-bank-userscript/1.1.1'
+  const USER_AGENT = 'rr-bank-userscript/1.1.2'
   const API_KEY_STORAGE_KEY = 'bk_api_key'
 
   /**
@@ -108,38 +108,61 @@
     return `Could not reach ${host}.${said.length ? ' ' + said.join(' - ') + '.' : ''}${because}`
   }
 
+  /**
+   * Runs one platform's transport call and turns its answer into the error contract every caller
+   * relies on: a non-2xx answer throws `HTTP <status>: <server message>`, and anything else that
+   * fails is described as a network error.
+   */
+  async function guardedFetch(url, send) {
+    try {
+      const res = await send()
+      if (res.status >= 200 && res.status < 300) {
+        return res
+      }
+      const errorMsg =
+        extractServerError(res.responseText, describeStatus(res.status, res.statusText))
+      throw new Error(`HTTP ${res.status}: ${errorMsg}`)
+    } catch (err) {
+      if (err?.message?.startsWith('HTTP ')) {
+        throw err
+      }
+      throw new Error(describeNetworkError(err, url))
+    }
+  }
+
+  function gmGetValue(key, defaultValue) {
+    try {
+      return GM_getValue(key, defaultValue)
+    } catch {
+      return defaultValue
+    }
+  }
+
+  function gmSetValue(key, value) {
+    try {
+      GM_setValue(key, value)
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   /**********************
    * PLATFORM DEFINITION
    **********************/
   const platform = IS_TORN_PDA
     ? {
         // ——— TornPDA Platform ———
-        fetch: async function pdaFetch(method, url, headers = {}, body = null) {
-          try {
+        fetch: (method, url, headers = {}, body = null) =>
+          guardedFetch(url, () => {
             const reqHeaders = { ...headers, 'User-Agent': USER_AGENT }
-            let res
             if (method === 'GET') {
-              res = await window.flutter_inappwebview.callHandler('PDA_httpGet', url, reqHeaders)
-            } else if (method === 'POST') {
-              res = await window.flutter_inappwebview.callHandler('PDA_httpPost', url, reqHeaders, body)
-            } else {
-              throw new Error(`Unsupported method: ${method}`)
+              return window.flutter_inappwebview.callHandler('PDA_httpGet', url, reqHeaders)
             }
-
-            if (res.status >= 200 && res.status < 300) {
-              return res
+            if (method === 'POST') {
+              return window.flutter_inappwebview.callHandler('PDA_httpPost', url, reqHeaders, body)
             }
-
-            const errorMsg =
-              extractServerError(res.responseText, describeStatus(res.status, res.statusText))
-            throw new Error(`HTTP ${res.status}: ${errorMsg}`)
-          } catch (err) {
-            if (err?.message?.startsWith('HTTP ')) {
-              throw err
-            }
-            throw new Error(describeNetworkError(err, url))
-          }
-        },
+            throw new Error(`Unsupported method: ${method}`)
+          }),
         getValue: (key, defaultValue) => {
           try {
             const value = localStorage.getItem(key)
@@ -174,44 +197,18 @@
       }
     : {
         // ——— Desktop (Tampermonkey) Platform ———
-        fetch: async (method, url, headers = {}, body = null) => {
-          try {
-            const res = await GM.xmlHttpRequest({
+        fetch: (method, url, headers = {}, body = null) =>
+          guardedFetch(url, () =>
+            GM.xmlHttpRequest({
               method,
               url,
               headers: { ...headers, 'User-Agent': USER_AGENT },
               data: body,
               timeout: 30000,
             })
-
-            if (res.status >= 200 && res.status < 300) {
-              return res
-            }
-
-            const errorMsg =
-              extractServerError(res.responseText, describeStatus(res.status, res.statusText))
-            throw new Error(`HTTP ${res.status}: ${errorMsg}`)
-          } catch (err) {
-            if (err?.message?.startsWith('HTTP ')) {
-              throw err
-            }
-            throw new Error(describeNetworkError(err, url))
-          }
-        },
-        getValue: (key, defaultValue) => {
-          try {
-            return GM_getValue(key, defaultValue)
-          } catch {
-            return defaultValue
-          }
-        },
-        setValue: (key, value) => {
-          try {
-            GM_setValue(key, value)
-          } catch {
-            // Ignore storage errors
-          }
-        },
+          ),
+        getValue: gmGetValue,
+        setValue: gmSetValue,
         removeValue: (key) => {
           try {
             GM_setValue(key, undefined)
@@ -221,29 +218,15 @@
         },
         addStyle: (css) => GM_addStyle(css),
         // A plain value rather than a settings blob: this script has no other settings.
-        getApiKey: () => {
-          try {
-            return GM_getValue(API_KEY_STORAGE_KEY, '') || ''
-          } catch {
-            return ''
-          }
-        },
-        setApiKey: (value) => {
-          try {
-            GM_setValue(API_KEY_STORAGE_KEY, value || '')
-          } catch {
-            // Ignore storage errors
-          }
-        },
+        getApiKey: () => gmGetValue(API_KEY_STORAGE_KEY, '') || '',
+        setApiKey: (value) => gmSetValue(API_KEY_STORAGE_KEY, value || ''),
         isPda: false,
       }
 
   /**********************
    * SHARED LOGIC
    **********************/
-  async function initBankHelper(platform) {
-    'use strict'
-
+  function initBankHelper() {
     /**********************
      * CONSTANTS
      **********************/
@@ -323,13 +306,13 @@
       const ms = Math.abs(Date.now() - parseUtc(isoTimestamp))
       if (!Number.isFinite(ms)) return ''
 
+      const unit = (n, word) => (n === 1 ? `1 ${word}` : `${n} ${word}s`)
       const minutes = Math.round(ms / 60000)
       if (minutes < 1) return 'less than a minute'
-      if (minutes < 60) return minutes === 1 ? '1 minute' : `${minutes} minutes`
+      if (minutes < 60) return unit(minutes, 'minute')
       const hours = Math.round(minutes / 60)
-      if (hours < 24) return hours === 1 ? '1 hour' : `${hours} hours`
-      const days = Math.round(hours / 24)
-      return days === 1 ? '1 day' : `${days} days`
+      if (hours < 24) return unit(hours, 'hour')
+      return unit(Math.round(hours / 24), 'day')
     }
 
     function isPast(isoTimestamp) {
@@ -354,6 +337,7 @@
       .bk-btn-wrap {
         --bk-accent: #00d4ff;
         --bk-accent-2: #00ff88;
+        --bk-gradient: linear-gradient(135deg, var(--bk-accent) 0%, var(--bk-accent-2) 100%);
         --bk-danger: #ff006e;
         --bk-ink: #1a1a2e;
         --bk-surface: rgba(30, 30, 50, 0.95);
@@ -398,7 +382,7 @@
          is a fallback for the case where .torn-btn is not styled at all. */
       .bk-withdraw-btn {
         background: var(--bk-accent) !important;
-        background-image: linear-gradient(135deg, #00d4ff 0%, #00ff88 100%) !important;
+        background-image: var(--bk-gradient) !important;
         color: var(--bk-ink) !important;
         text-shadow: none !important;
         border: none;
@@ -520,7 +504,7 @@
          background-clip would paint transparent text on transparent and show nothing at all. */
       @supports ((-webkit-background-clip: text) or (background-clip: text)) {
         .bk-modal-title {
-          background: linear-gradient(135deg, #00d4ff 0%, #00ff88 100%);
+          background: var(--bk-gradient);
           -webkit-background-clip: text;
           background-clip: text;
           -webkit-text-fill-color: transparent;
@@ -722,7 +706,7 @@
 
       .bk-btn-primary {
         border: none;
-        background: linear-gradient(135deg, #00d4ff 0%, #00ff88 100%);
+        background: var(--bk-gradient);
         color: var(--bk-ink);
         box-shadow: 0 4px 15px rgba(0, 212, 255, 0.3);
       }
@@ -916,29 +900,17 @@
      * AUTHENTICATION
      **********************/
     let jwt = null
-    let currentFactionId = null
-
-    function getStoredToken() {
-      try {
-        return platform.getValue(TOKEN_STORAGE_KEY, null) || null
-      } catch {
-        return null
-      }
-    }
-
-    function storeToken(token) {
-      platform.setValue(TOKEN_STORAGE_KEY, token)
-    }
+    // One sign-in at a time: two calls that both find no valid token share the same login.
+    let pendingLogin = null
 
     function clearStoredToken() {
       jwt = null
-      currentFactionId = null
       platform.removeValue(TOKEN_STORAGE_KEY)
     }
 
     function isTokenExpired(token) {
       const claims = parseJwtClaims(token)
-      if (!claims || !claims.exp) return true
+      if (!claims?.exp) return true
       return Date.now() >= claims.exp * 1000 - TOKEN_EXPIRY_BUFFER_MS
     }
 
@@ -949,10 +921,10 @@
      * scraped off the page: the claim is what the server checks the route against, so anything else
      * could only ever disagree with it.
      */
-    function updateCurrentUserFromJwt(token) {
+    function factionIdOf(token) {
       const claims = parseJwtClaims(token)
       const factionId = claims ? Number(claims.FactionId) : NaN
-      currentFactionId = Number.isInteger(factionId) && factionId > 0 ? factionId : null
+      return Number.isInteger(factionId) && factionId > 0 ? factionId : null
     }
 
     async function login() {
@@ -977,21 +949,22 @@
         return jwt
       }
 
-      const stored = getStoredToken()
+      const stored = platform.getValue(TOKEN_STORAGE_KEY, null)
       if (stored && !isTokenExpired(stored)) {
         jwt = stored
-        updateCurrentUserFromJwt(jwt)
         return jwt
       }
 
-      const token = await login()
+      pendingLogin ??= login().finally(() => {
+        pendingLogin = null
+      })
+      const token = await pendingLogin
       if (!token) {
         throw new Error('Sign-in did not return a token.')
       }
 
       jwt = token
-      storeToken(token)
-      updateCurrentUserFromJwt(token)
+      platform.setValue(TOKEN_STORAGE_KEY, token)
       return jwt
     }
 
@@ -1006,23 +979,24 @@
      * the route against. Returns the raw response; the callers decide what an empty body means.
      */
     async function bankFetch(method, path, body = null) {
-      let token = await ensureAuthenticated()
-
-      if (!currentFactionId) {
-        throw new Error('This API key is not linked to a faction registered with the service.')
-      }
-
-      const send = (bearer) => {
+      // Checked on every token sent, the retry's included: a fresh sign-in can come back without a
+      // faction, and the route would otherwise read /Factions/null.
+      const send = async (bearer) => {
+        const factionId = factionIdOf(bearer)
+        if (!factionId) {
+          throw new Error('This API key is not linked to a faction registered with the service.')
+        }
         const headers = { 'Authorization': `Bearer ${bearer}` }
         if (body !== null) headers['Content-Type'] = 'application/json'
         return platform.fetch(
           method,
-          `${API_BASE}/Factions/${currentFactionId}/bank${path}`,
+          `${API_BASE}/Factions/${factionId}/bank${path}`,
           headers,
           body === null ? null : JSON.stringify(body)
         )
       }
 
+      let token = await ensureAuthenticated()
       try {
         return await send(token)
       } catch (err) {
@@ -1080,7 +1054,7 @@
       if (event.key === 'Escape') closeModal()
     }
 
-    function openModal(html) {
+    function openModal(title, bodyHtml) {
       closeModal()
 
       const overlay = document.createElement('div')
@@ -1088,7 +1062,13 @@
 
       const modal = document.createElement('div')
       modal.className = 'bk-modal'
-      modal.innerHTML = html
+      modal.innerHTML = `
+        <div class="bk-modal-header">
+          <h2 class="bk-modal-title">${escapeHtml(title)}</h2>
+          <button class="bk-modal-close" type="button" aria-label="Close">&times;</button>
+        </div>
+        ${bodyHtml}
+      `
 
       overlay.appendChild(modal)
       document.body.appendChild(overlay)
@@ -1126,20 +1106,14 @@
         return
       }
 
-      const modal = openModal(`
-        <div class="bk-modal-header">
-          <h2 class="bk-modal-title">Vault withdrawal</h2>
-          <button class="bk-modal-close" type="button" aria-label="Close">&times;</button>
-        </div>
-        <div class="bk-view"></div>
-      `)
+      const modal = openModal('Vault withdrawal', '<div class="bk-view"></div>')
 
       loadWithdrawView(modal)
     }
 
     /** Whether this modal is still the one on screen, so a late answer does not draw into a closed one. */
     function isShowing(modal) {
-      return openOverlay !== null && openOverlay.contains(modal)
+      return !!openOverlay?.contains(modal)
     }
 
     /** Replaces the body and footer, keeping the header - one modal, several states. */
@@ -1424,12 +1398,7 @@
     function showApiKeyModal() {
       const current = platform.getApiKey()
 
-      const modal = openModal(`
-        <div class="bk-modal-header">
-          <h2 class="bk-modal-title">Torn API key</h2>
-          <button class="bk-modal-close" type="button" aria-label="Close">&times;</button>
-        </div>
-
+      const modal = openModal('Torn API key', `
         <div class="bk-modal-body">
           <div class="bk-field">
             <label class="bk-label" for="bk-apikey">Torn API key</label>
@@ -1464,14 +1433,13 @@
       saveBtn.addEventListener('click', async () => {
         const value = input.value.trim()
         if (value.length === 0) {
-          errorBox.textContent = 'Enter your Torn API key.'
-          errorBox.classList.add('bk-visible')
+          showError(errorBox, 'Enter your Torn API key.')
           return
         }
 
         saveBtn.disabled = true
         saveBtn.textContent = 'Checking…'
-        errorBox.classList.remove('bk-visible')
+        hideError(errorBox)
 
         platform.setApiKey(value)
         clearStoredToken()
@@ -1482,8 +1450,7 @@
           closeModal()
           toast('API key saved.', 'success')
         } catch (err) {
-          errorBox.textContent = extractErrorMessage(err)
-          errorBox.classList.add('bk-visible')
+          showError(errorBox, extractErrorMessage(err))
         } finally {
           saveBtn.disabled = false
           saveBtn.textContent = 'Save'
@@ -1580,10 +1547,8 @@
         const neighbourButton = neighbour.querySelector('button') || neighbour
 
         wrap.style.paddingRight = '0px'
-        const stripRight = wrap.getBoundingClientRect().right
         const padding =
-          (stripRight - neighbourButton.getBoundingClientRect().right) -
-          (stripRight - button.getBoundingClientRect().right)
+          button.getBoundingClientRect().right - neighbourButton.getBoundingClientRect().right
         if (padding > 0.5) {
           wrap.style.paddingRight = padding + 'px'
         }
@@ -1593,15 +1558,19 @@
     // Torn re-renders the faction tabs on every sub-navigation, so unlike the war-room script's
     // one-shot observer this one stays attached for the life of the page. The marker attribute is
     // what stops our own insertion from starting a loop: the pass it triggers finds nothing to do.
-    let scheduled = false
-    const observer = new MutationObserver(() => {
-      if (scheduled) return
-      scheduled = true
-      requestAnimationFrame(() => {
-        scheduled = false
-        injectButtons()
-      })
-    })
+    const oncePerFrame = (fn) => {
+      let queued = false
+      return () => {
+        if (queued) return
+        queued = true
+        requestAnimationFrame(() => {
+          queued = false
+          fn()
+        })
+      }
+    }
+
+    const observer = new MutationObserver(oncePerFrame(injectButtons))
     observer.observe(document.body, { childList: true, subtree: true })
 
     window.addEventListener('hashchange', () => {
@@ -1609,18 +1578,10 @@
     })
 
     // Rotating a phone or dragging a window across the width where the row stops fitting.
-    let layoutScheduled = false
-    window.addEventListener('resize', () => {
-      if (layoutScheduled) return
-      layoutScheduled = true
-      requestAnimationFrame(() => {
-        layoutScheduled = false
-        syncButtonLayout()
-      })
-    })
+    window.addEventListener('resize', oncePerFrame(syncButtonLayout))
 
     injectButtons()
   }
 
-  await initBankHelper(platform)
+  initBankHelper()
 })()
